@@ -9,13 +9,59 @@ import { vs, vs2015 } from 'react-syntax-highlighter/dist/esm/styles/hljs';
 
 import katex from 'katex';
 
+import { usePreviewContext } from '@/renderer/pages/conversation/Preview';
 import { copyText } from '@/renderer/utils/ui/clipboard';
 import { Message } from '@arco-design/web-react';
-import { Copy, Down, Up } from '@icon-park/react';
+import { Copy, Down, PreviewOpen, Up } from '@icon-park/react';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import MermaidBlock from './MermaidBlock';
 import { formatCode, getDiffLineStyle } from './markdownUtils';
+
+function wrapJsxForPreview(jsx: string): string {
+  // Strip ES module imports/exports — they don't work with UMD CDN builds.
+  // React hooks are exposed via a shim at the top of the script.
+  const stripped = jsx
+    .replace(/^\s*import\s+.*?from\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+    .replace(/^\s*export\s+default\s+/gm, '')
+    .replace(/^\s*export\s+\{[^}]*\}\s*;?\s*$/gm, '');
+
+  const escapedStripped = stripped.replace(/`/g, '\\`').replace(/\$/g, '\\$');
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <script>
+    (function() {
+      function loadScript(src, cb) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.onload = cb;
+        s.onerror = function() { document.body.innerHTML = '<pre style="color:red">Failed to load ' + src + '</pre>'; };
+        document.head.appendChild(s);
+      }
+      loadScript('/preview-libs/react.js', function() {
+        loadScript('/preview-libs/react-dom.js', function() {
+          loadScript('/preview-libs/babel.min.js', function() {
+            var code = \`const { useState, useEffect, useRef, useCallback, useMemo, useContext, useReducer } = React;
+${escapedStripped}
+const _root = document.getElementById('root');
+const _comp = typeof App !== 'undefined' ? App : typeof Component !== 'undefined' ? Component : typeof Counter !== 'undefined' ? Counter : null;
+if (_comp) ReactDOM.createRoot(_root).render(React.createElement(_comp));\`;
+            var transformed = Babel.transform(code, { presets: ['react'] }).code;
+            // eslint-disable-next-line no-eval
+            eval(transformed);
+          });
+        });
+      });
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+</body>
+</html>`;
+}
 
 const PREVIEW_LINES = 3;
 const EXPANDED_STATES_MAX_SIZE = 200;
@@ -55,6 +101,7 @@ function CodeBlock(props: CodeBlockProps) {
   const [currentTheme, setCurrentTheme] = useState<'light' | 'dark'>(() => {
     return (document.documentElement.getAttribute('data-theme') as 'light' | 'dark') || 'light';
   });
+  const { openPreview } = usePreviewContext();
 
   React.useEffect(() => {
     const updateTheme = () => {
@@ -121,6 +168,9 @@ function CodeBlock(props: CodeBlockProps) {
   }
 
   const isDiff = language === 'diff';
+  const isHtml = language === 'html';
+  const isJsx = language === 'jsx' || language === 'tsx';
+  const canPreview = isHtml || isJsx;
   const formattedContent = formatCode(children);
   const allLines = formattedContent.split('\n');
   const diffLines = isDiff ? allLines : [];
@@ -194,6 +244,19 @@ function CodeBlock(props: CodeBlockProps) {
                   });
               }}
             />
+            {canPreview && (
+              <PreviewOpen
+                theme='outline'
+                size='18'
+                style={{ cursor: 'pointer' }}
+                fill='var(--text-secondary)'
+                title={isJsx ? 'Preview React' : 'Preview HTML'}
+                onClick={() => {
+                  const previewContent = isJsx ? wrapJsxForPreview(formattedContent) : formattedContent;
+                  openPreview(previewContent, 'html', { language });
+                }}
+              />
+            )}
             {canCollapse && expanded && (
               <Up
                 theme='outline'
